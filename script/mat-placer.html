@@ -62,8 +62,44 @@ let img=null,natW=0,natH=0,zoom=1,offX=0,offY=0,mode=1,mats=[],hist=[],hover=nul
 const matImg=new Image();matImg.src=MATSRC;
 function resize(){cv.width=stage.clientWidth;cv.height=stage.clientHeight;draw();}
 window.addEventListener("resize",resize);
-document.getElementById("imp").onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);mats=d.seats||[];hist=[];draw();sync();}catch(err){alert("JSON 解析失败");}};r.readAsText(f);};
-document.getElementById("file").onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>{img=im;natW=im.naturalWidth;natH=im.naturalHeight;document.getElementById("dim").textContent=natW+" × "+natH;fit();draw();};im.src=URL.createObjectURL(f);};
+function inBounds([x, y]) {
+  return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < natW && y >= 0 && y < natH;
+}
+document.getElementById("imp").onchange = async event => {
+  const input = event.target;
+  const file = input.files[0];
+  if (!file) return;
+  input.value = "";
+  if (!img) return alert("请先载入球场底图。");
+  const original = img;
+  let next;
+  try {
+    next = JSON.parse(await file.text());
+  } catch {
+    return alert("无法读取文件，请检查 JSON 格式。");
+  }
+  if (original !== img || next?.w !== natW || next?.h !== natH) {
+    return alert("坐标文件和当前底图尺寸不一致，未更改现有标注。");
+  }
+  if (!Array.isArray(next.seats) || !next.seats.every(point =>
+      Array.isArray(point) && point.length === 2 && inBounds(point))) {
+    return alert("席位须为底图范围内的整数坐标，未更改现有标注。");
+  }
+  if (mats.length && !confirm("将把现有 " + mats.length + " 个席位替换为 " + next.seats.length + " 个。确定导入吗？")) return;
+  hist.push({snapshot: mats});
+  mats = next.seats;
+  arcPts = [];
+  down = dragPts = null;
+  draw();
+  sync();
+};
+document.getElementById("file").onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>{
+  URL.revokeObjectURL(im.src);
+  if (img && (im.naturalWidth !== natW || im.naturalHeight !== natH)) {
+    if (mats.length && !confirm("新底图的尺寸不同。继续将清空当前席位和撤销记录，请先导出需保留的坐标。")) return;
+    mats=[];hist=[];arcPts=[];sync();
+  }
+  img=im;natW=im.naturalWidth;natH=im.naturalHeight;document.getElementById("dim").textContent=natW+" × "+natH;fit();draw();};im.onerror=()=>{URL.revokeObjectURL(im.src);alert("无法载入底图。");};e.target.value="";im.src=URL.createObjectURL(f);};
 function fit(){zoom=Math.min(cv.width/natW,cv.height/natH);offX=(natW-cv.width/zoom)/2;offY=(natH-cv.height/zoom)/2;}
 function setMode(m){mode=m;arcPts=[];for(let i=1;i<=5;i++)document.getElementById("m"+i).classList.toggle("on",i===m);}
 const S2WX=s=>offX+s/zoom,S2WY=s=>offY+s/zoom,W2SX=x=>(x-offX)*zoom,W2SY=y=>(y-offY)*zoom;
@@ -151,15 +187,15 @@ cv.addEventListener("mousemove",e=>{
 });
 window.addEventListener("mouseup",e=>{
   if(panning){panning=false;last=null;down=null;return;}
-  if(dragPts){hist.push(mats.length);mats=mats.concat(dragPts);dragPts=null;draw();sync();down=null;return;}
+  if(dragPts){hist.push(mats.length);mats=mats.concat(dragPts.filter(inBounds));dragPts=null;draw();sync();down=null;return;}
   if(down&&!down.moved&&img){
     const ox=Math.round(S2WX(down.x)),oy=Math.round(S2WY(down.y));
     if(mode===5){
       arcPts.push([ox,oy]);
-      if(arcPts.length===3){hist.push(mats.length);mats=mats.concat(arcFill(arcPts[0],arcPts[1],arcPts[2]));arcPts=[];}
+      if(arcPts.length===3){hist.push(mats.length);mats=mats.concat(arcFill(arcPts[0],arcPts[1],arcPts[2]).filter(inBounds));arcPts=[];}
       draw();sync();down=null;return;
     }
-    if(mode===1){hist.push(mats.length);mats.push([ox,oy]);}
+    if(mode===1&&inBounds([ox,oy])){hist.push(mats.length);mats.push([ox,oy]);}
     else if(mode===3){
       const tol=18/Math.max(zoom,.2);let bi=-1,bd=tol;
       mats.forEach(([x,y],i)=>{const d=Math.hypot(x-ox,y-oy);if(d<bd){bd=d;bi=i;}});
@@ -172,6 +208,7 @@ window.addEventListener("mouseup",e=>{
 function undo(){
   const h=hist.pop();if(h===undefined)return;
   if(typeof h==="number")mats.length=h;
+  else if(h.snapshot)mats=h.snapshot;
   else if(h.del)mats.splice(h.at,0,h.del);
   draw();sync();
 }

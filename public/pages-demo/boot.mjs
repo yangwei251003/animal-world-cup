@@ -163,7 +163,7 @@ async function bootRuntime() {
 
   // Fire-and-forget: data bundle downloads in background
   const bundlePromise = fetch(`${runtimeBase}/__data-bundle.json`)
-    .then(r => r.text())
+    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
     .then(text => {
       window.__dataBundleCache = text;
       log("data bundle ready (" + (text.length / 1024 | 0) + "KB)");
@@ -172,14 +172,14 @@ async function bootRuntime() {
 
   // Also prefetch dirlist (small)
   fetch(`${runtimeBase}/__dirlist.json`)
-    .then(r => r.text())
+    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); })
     .then(text => { window.__dirlistCache = text; })
     .catch(() => {});
 
   // Fetch scripts in parallel (total ~1.4MB, much faster than 6.9MB bundle)
   log("fetching scripts: " + allScripts.length + " files");
   const scriptResults = await Promise.allSettled(
-    allScripts.map(url => fetch(url).then(r => r.text()).then(text => ({ url, text })))
+    allScripts.map(url => fetch(url).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.text(); }).then(text => ({ url, text })))
   );
   for (const r of scriptResults) {
     if (r.status === "fulfilled") {
@@ -236,16 +236,41 @@ async function bootRuntime() {
 
 const startButton=document.querySelector('#start-match');
 document.querySelector('#blue-team').value='france';
-window.addEventListener('ab-load-stage',e=>{document.querySelector('#load-status').textContent=e.detail;});
-window.addEventListener('ab-match-started',()=>{document.querySelector('#setup').hidden=true;document.querySelector('#static-toolbar').hidden=false;document.querySelector('#load-status').textContent='比赛已启动';});
+const loadStatus = document.querySelector('#load-status');
+const retry = document.querySelector('#retry-match');
+const debugStage = document.querySelector('#load-detail');
+let slowTimer;
+window.addEventListener('ab-load-stage', ({detail}) => {
+  debugStage.textContent = detail;
+  if (!retry.hidden) return;
+  loadStatus.textContent = /waiting for data|data bundle/.test(detail) ? '正在载入球队数据…'
+    : /execut|standalone|startStandalone/.test(detail) ? '正在布置球场…' : '正在准备比赛引擎…';
+});
+window.addEventListener('ab-match-started', () => {
+  clearTimeout(slowTimer);
+  document.querySelector('#setup').hidden = true;
+  document.querySelector('#static-toolbar').hidden = false;
+  loadStatus.textContent = '比赛已启动';
+});
+retry.addEventListener('click', () => location.reload());
 startButton.addEventListener('click',async()=>{
  startButton.disabled=true;
+ document.querySelector('#blue-team').disabled = document.querySelector('#red-team').disabled = true;
+ slowTimer = setTimeout(() => {
+   loadStatus.textContent = '比赛加载较慢，可以继续等待，或返回选队重新开始。';
+   retry.hidden = false;
+ }, 30000);
  const selected=new URLSearchParams(location.search);
  selected.set('red',document.querySelector('#red-team').value);
  selected.set('blue',document.querySelector('#blue-team').value);
  selected.set('time','2');selected.delete('lan');selected.delete('online');
  history.replaceState(null,'','?'+selected.toString());
- try{await bootRuntime();}catch(e){document.querySelector('#load-status').textContent='启动失败：'+e.message;startButton.disabled=false;}
+ try{await bootRuntime();}catch(e){
+   clearTimeout(slowTimer);
+   loadStatus.textContent = '比赛资源没有加载完成。请检查网络后重新选队。';
+   debugStage.textContent = e.message || '资源加载失败';
+   retry.hidden = false;
+ }
 });
 document.querySelector('#restart-match').addEventListener('click',()=>location.reload());
 
