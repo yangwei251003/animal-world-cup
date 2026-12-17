@@ -78,16 +78,37 @@ document.getElementById("imp").onchange = async event => {
   } catch {
     return alert("无法读取文件，请检查 JSON 格式。");
   }
-  if (original !== img || next?.w !== natW || next?.h !== natH) {
-    return alert("坐标文件和当前底图尺寸不一致，未更改现有标注。");
+
+  if (original !== img || ![next?.w,next?.h].every(v=>Number.isSafeInteger(v)&&v>0)
+      || !Array.isArray(next.seats) || next.seats.length>50000 ||
+      !next.seats.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isSafeInteger))) {
+    return alert('需要有效的宽高与整数坐标，单次最多 50000 席。');
   }
-  if (!Array.isArray(next.seats) || !next.seats.every(point =>
-      Array.isArray(point) && point.length === 2 && inBounds(point))) {
-    return alert("席位须为底图范围内的整数坐标，未更改现有标注。");
+  const pts=next.seats.map(([x,y])=>[Math.floor(x*natW/next.w),Math.floor(y*natH/next.h)]);
+  const bad=pts.filter(p=>!inBounds(p)).length;
+  const duplicates=pts.length-new Set(pts.map(String)).size;
+  const dlg=document.createElement('dialog');
+  dlg.style='max-width:90vw;color:#eef;background:#142634;border:1px solid #87aba2;border-radius:14px';
+  dlg.innerHTML='<strong>席位导入预检</strong><p></p><canvas style="position:static;display:block;width:min(70vw,580px);height:auto"></canvas><form method="dialog"><button value="cancel">取消</button> <button value="ok">替换席位</button></form>';
+  dlg.querySelector('p').textContent=next.w+'×'+next.h+' → '+natW+'×'+natH+' · 由 '+mats.length+' 席改为 '+pts.length+' 席 · 越界 '+bad+' · 重叠 '+duplicates+'。按横纵比例换算并向下取整。';
+  dlg.querySelector('[value=ok]').disabled=!!(bad||duplicates);
+  const pic=dlg.querySelector('canvas'), pen=pic.getContext('2d');
+  const scale=Math.min(850/natW,490/natH);
+  pic.width=Math.max(1,natW*scale);pic.height=Math.max(1,natH*scale);
+  pen.drawImage(img,0,0,pic.width,pic.height);
+  for(const pos of pts){
+    pen.fillStyle=inBounds(pos)?'#51ffd2':'#ff3355';
+    pen.fillRect(Math.min(pic.width-4,Math.max(0,pos[0]*scale-2)),Math.min(pic.height-4,Math.max(0,pos[1]*scale-2)),4,4);
   }
-  if (mats.length && !confirm("将把现有 " + mats.length + " 个席位替换为 " + next.seats.length + " 个。确定导入吗？")) return;
-  hist.push({snapshot: mats});
-  mats = next.seats;
+  document.body.append(dlg);
+  const accepted=await new Promise(resolve=>{
+    dlg.onclose=()=>resolve(dlg.returnValue==='ok');
+    dlg.showModal();
+  });
+  dlg.remove();
+  if(!accepted||bad||duplicates||original!==img)return;
+  hist.push({snapshot:mats});
+  mats=pts;
   arcPts = [];
   down = dragPts = null;
   draw();
@@ -126,7 +147,7 @@ cv.addEventListener("wheel",e=>{if(!img)return;e.preventDefault();const wx=S2WX(
 cv.addEventListener("contextmenu",e=>e.preventDefault());
 document.addEventListener("keydown",e=>{if(e.code==="Space")space=true;});
 document.addEventListener("keyup",e=>{if(e.code==="Space")space=false;});
-document.addEventListener("keydown",e=>{if((e.metaKey||e.ctrlKey)&&(e.key==="z"||e.key==="Z")){e.preventDefault();undo();}});
+document.addEventListener("keydown",e=>{if(!document.querySelector("dialog[open]")&&(e.metaKey||e.ctrlKey)&&(e.key==="z"||e.key==="Z")){e.preventDefault();undo();}});
 function arcFill(P1,P2,P3){
   const sp=+document.getElementById("sp").value;
   const rn=Math.max(1,+document.getElementById("rn").value);
